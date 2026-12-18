@@ -65,9 +65,9 @@ Fabric-TPA 让普通玩家用 `/tpa` 执行原版传送语法，包括选择器�
 
 ## 环境要求
 
-- Minecraft 26.3
+- Minecraft 26.4
 - Fabric Loader 0.20.0 及以上
-- Fabric API（26.3 版本线，开发构建使用 `0.169.0+26.3`）
+- Fabric API（26.4 版本线，开发构建使用 `0.169.4+26.4`）
 - Java 25
 
 ## 构建

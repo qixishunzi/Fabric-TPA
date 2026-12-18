@@ -6,13 +6,13 @@ import java.util.Map;
 import java.util.Set;
 
 import com.mojang.brigadier.Command;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.IntegerArgument;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Util;
 
@@ -39,17 +39,17 @@ final class TeleportRequests {
             .then(response("deny", false))
             .then(Commands.literal("cancel")
                 .executes(context -> cancel(context.getSource().getPlayerOrException(), 0))
-                .then(Commands.argument("id", IntegerArgumentType.integer(1))
+                .then(Commands.argument("id", IntegerArgument.integer(1))
                     .executes(context -> cancel(context.getSource().getPlayerOrException(),
-                        IntegerArgumentType.getInteger(context, "id")))));
+                        IntegerArgument.getInteger(context, "id")))));
     }
 
     private LiteralArgumentBuilder<CommandSourceStack> response(String action, boolean accept) {
         return Commands.literal(action)
             .executes(context -> reply(context.getSource().getPlayerOrException(), 0, accept))
-            .then(Commands.argument("id", IntegerArgumentType.integer(1))
+            .then(Commands.argument("id", IntegerArgument.integer(1))
                 .executes(context -> reply(context.getSource().getPlayerOrException(),
-                    IntegerArgumentType.getInteger(context, "id"), accept)));
+                    IntegerArgument.getInteger(context, "id"), accept)));
     }
 
     int submit(TeleportPlan plan) throws CommandSyntaxException {

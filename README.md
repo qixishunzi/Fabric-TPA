@@ -64,9 +64,9 @@ to see the full coordinates and dimension ID. Home data stays in
 
 ## Requirements
 
-- Minecraft 26.3
+- Minecraft 26.4
 - Fabric Loader 0.20.0 or newer
-- Fabric API (26.3 line, `0.169.0+26.3` for the development build)
+- Fabric API (26.4 line, `0.169.4+26.4` for the development build)
 - Java 25
 
 ## Build

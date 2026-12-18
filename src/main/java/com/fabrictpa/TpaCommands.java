@@ -5,13 +5,20 @@ import java.util.Set;
 import com.mojang.brigadier.Command;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.StringReader;
-import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.CommandPermissionLevels;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.ParseBox;
+import net.minecraft.commands.ParseContext;
+import net.minecraft.commands.ServerPlayerSuggestionContext;
+import net.minecraft.commands.SuggestionBox;
+import net.minecraft.commands.arguments.StringArgument;
+import net.minecraft.commands.suggestions.ServerOnlyCustomSuggestion;
 import net.minecraft.server.commands.TeleportCommand;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -33,10 +40,25 @@ public final class TpaCommands {
         suggestions.getRoot().addChild(teleport.getChild("location"));
         suggestions.getRoot().addChild(teleport.getChild("targets"));
 
+        // Minecraft 26.4 separates parsing and completion from command execution.
+        var parser = ParseBox.fromFullTree(arguments);
+        var completions = SuggestionBox.fromFullTree(suggestions);
+        ServerOnlyCustomSuggestion suggest = (server, context, builder) -> {
+            if (!(context.getSource().entity() instanceof ServerPlayer player)) return Suggestions.empty();
+            var input = atArguments(builder.getInput(), builder.getStart());
+            var source = new ServerPlayerSuggestionContext(player) {
+                @Override
+                public boolean allowsSelectors() {
+                    return true;
+                }
+            };
+            return completions.parse(input, source).computeSuggestions();
+        };
+
         var tpa = Commands.literal("tpa")
-            .requires(source -> source.getEntity() instanceof ServerPlayer)
             .executes(context -> {
                 var source = context.getSource();
+                source.getPlayerOrException();
                 source.sendSuccess(() -> TpaMessages.help(source.permissions().hasPermission(Permissions.COMMANDS_OWNER)),
                     false);
                 return Command.SINGLE_SUCCESS;
@@ -44,22 +66,20 @@ public final class TpaCommands {
             .then(Commands.literal("home")
                 .executes(TpaCommands::teleportToHome))
             .then(Commands.literal("set")
-                .requires(source -> source.permissions().hasPermission(Permissions.COMMANDS_OWNER))
+                .requires(Commands.hasPermission(CommandPermissionLevels.LEVEL_OWNERS))
                 .then(Commands.literal("home")
                     .executes(TpaCommands::setHome)))
             // Vanilla clients check selector permissions locally. Parse and suggest on the server instead.
-            .then(Commands.argument("arguments", StringArgumentType.greedyString())
-                .suggests((context, builder) -> suggestions.getCompletionSuggestions(suggestions.parse(
-                    atArguments(builder.getInput(), builder.getStart()), withSelectors(context.getSource()))))
+            .then(Commands.argument("arguments", StringArgument.greedyString())
+                .suggests(suggest.toBrigadier())
                 .executes(context -> {
+                    var source = context.getSource();
+                    source.getPlayerOrException();
                     int start = context.getNodes().getLast().getRange().getStart();
-                    var parsed = arguments.parse(atArguments(context.getInput(), start), withSelectors(context.getSource()));
-                    Commands.validateParseResults(parsed);
-                    if (parsed.getContext().getCommand() == null) {
-                        throw CommandSyntaxException.BUILT_IN_EXCEPTIONS.dispatcherUnknownArgument()
-                            .createWithContext(parsed.getReader());
-                    }
-                    return requests.submit(TeleportPlan.resolve(context, parsed.getContext()));
+                    var selectors = withSelectors(source);
+                    var parsed = parser.parse(atArguments(context.getInput(), start), ParseContext.of(selectors));
+                    var args = parsed.unpack().getTopContext().copyFor(selectors);
+                    return requests.submit(TeleportPlan.resolve(source, args));
                 }));
         requests.registerActions(tpa);
         dispatcher.register(tpa);

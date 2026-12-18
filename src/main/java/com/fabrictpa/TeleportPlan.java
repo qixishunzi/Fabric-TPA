@@ -6,7 +6,6 @@ import java.util.Set;
 
 import com.fabrictpa.mixin.TeleportCommandInvoker;
 import com.mojang.brigadier.context.CommandContext;
-import com.mojang.brigadier.context.CommandContextBuilder;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 
 import net.minecraft.commands.CommandSourceStack;
@@ -23,15 +22,13 @@ import net.minecraft.world.level.gamerules.GameRules;
 
 record TeleportPlan(CommandSourceStack source, ServerPlayer sender, List<? extends Entity> targets,
                     Entity destination, Coordinates location, Coordinates rotation, LookAt facing) {
-    static TeleportPlan resolve(CommandContext<CommandSourceStack> command,
-                                CommandContextBuilder<CommandSourceStack> parsed) throws CommandSyntaxException {
-        var source = command.getSource();
+    static TeleportPlan resolve(CommandSourceStack source, CommandContext<CommandSourceStack> context)
+        throws CommandSyntaxException {
         var sender = source.getPlayerOrException();
-        var context = parsed.build(command.getInput());
-        var args = parsed.getArguments();
-        var targets = args.containsKey("targets")
+        var args = context.getNodes().stream().map(node -> node.getNode().getName()).toList();
+        var targets = args.contains("targets")
             ? List.copyOf(EntityArgument.getEntities(context, "targets")) : List.of(sender);
-        if (args.containsKey("destination")) {
+        if (args.contains("destination")) {
             var destination = EntityArgument.getEntity(context, "destination");
             return new TeleportPlan(source, sender, targets, destination, null, null, null);
         }
@@ -40,13 +37,13 @@ record TeleportPlan(CommandSourceStack source, ServerPlayer sender, List<? exten
         if (!Level.isInSpawnableBounds(location.getBlockPos(source))) {
             throw TpaMessages.error("目标坐标超出传送范围。");
         }
-        var rotation = args.containsKey("rotation") ? RotationArgument.getRotation(context, "rotation") : null;
+        var rotation = args.contains("rotation") ? RotationArgument.getRotation(context, "rotation") : null;
         LookAt facing = null;
-        if (args.containsKey("facingEntity")) {
-            var anchor = args.containsKey("facingAnchor")
+        if (args.contains("facingEntity")) {
+            var anchor = args.contains("facingAnchor")
                 ? EntityAnchorArgument.getAnchor(context, "facingAnchor") : EntityAnchorArgument.Anchor.FEET;
             facing = new LookAt.LookAtEntity(EntityArgument.getEntity(context, "facingEntity"), anchor);
-        } else if (args.containsKey("facingLocation")) {
+        } else if (args.contains("facingLocation")) {
             facing = new LookAt.LookAtPosition(Vec3Argument.getVec3(context, "facingLocation"));
         }
         return new TeleportPlan(source, sender, targets, null, location, rotation, facing);
