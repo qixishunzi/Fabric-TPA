@@ -24,7 +24,7 @@ Clients may show a default head when the skin is unavailable.
 | `/tpa Alex @s` | Bring Alex to you | Alex |
 | `/tpa Alex 100 64 -20` | Move Alex to coordinates | Alex |
 | `/tpa Alex Steve` | Move Alex to Steve | Alex and Steve |
-| `/tpa @a @s` | Bring everyone to you | All other online players |
+| `/tpa @a @s` | Invite others to you | Each player accepts individually |
 | `/tpa @e[type=pig] ~ ~ ~` | Bring selected pigs to you | Other players riding those pigs |
 
 Use `~`, `^`, rotation and `facing` as in vanilla. Turning to look at a player
@@ -38,12 +38,23 @@ The arrow points from the teleport targets to their destination. Click
 accept, deny or withdraw in chat, or hover over a button to see its command.
 
 - `/tpa accept [id]` approves a request. Specify the ID if you have several.
-- `/tpa deny [id]` rejects the entire request.
-- `/tpa cancel [id]` withdraws your outgoing request. Each player can have one pending outgoing request.
+- `/tpa deny [id]` declines only moves that need your approval.
+- `/tpa cancel [id]` withdraws the unfinished moves in your request. Each player can have one pending outgoing request.
 
-Requests expire after 60 seconds. Everyone being moved or used as a destination
-except the sender must agree. A disconnect cancels the request. Selectors
-resolve once when the request is sent, so later arrivals are excluded.
+A group invitation uses one ID. With `/tpa @a @s`, each player travels as soon
+as they accept. The sender is excluded from the invitation count. Declining,
+disconnecting or timing out only cancels moves that need that player.
+After 60 seconds or when the sender leaves, any unfinished moves are canceled.
+Withdrawing an invitation never reverses completed teleports.
+
+- `/tpa @a 100 64 -20` moves the sender immediately and others as they accept.
+- `/tpa @a Steve` needs Steve's approval as the destination. Steve accepts once
+  for this invitation. Players who already agreed travel then, and others can
+  still accept later. If Steve declines or leaves, all remaining moves are canceled.
+- Moving a vehicle requires approval from all other players riding it.
+  Passengers are checked again before teleporting.
+
+Selectors resolve once when the request is sent, so later arrivals are excluded.
 Coordinates use the original command position and rotation. An entity
 destination uses its position when the teleport runs.
 

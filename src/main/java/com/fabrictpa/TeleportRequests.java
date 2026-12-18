@@ -1,7 +1,11 @@
 package com.fabrictpa;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -15,6 +19,7 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Util;
+import net.minecraft.world.entity.Entity;
 
 import static com.fabrictpa.TpaMessages.error;
 import static net.minecraft.ChatFormatting.*;
@@ -25,12 +30,22 @@ final class TeleportRequests {
     private final Map<Integer, Request> pending = new HashMap<>();
     private int nextId = 1;
 
-    private record Request(int id, TeleportPlan plan, Set<ServerPlayer> participants,
+    // One chat ID, but independent moves. Only targets with exactly the same
+    // approvers can travel together (for example a mount and its rider).
+    private record Move(TeleportPlan plan, Set<ServerPlayer> required) {}
+
+    private record Request(int id, ServerPlayer sender, List<Move> moves,
                            Set<ServerPlayer> waiting, long deadline) {
-        void notifyAllPlayers(String text, ChatFormatting color) {
+        Set<ServerPlayer> participants() {
+            var players = new HashSet<ServerPlayer>();
+            for (var move : moves) players.addAll(move.required);
+            return players;
+        }
+
+        void notifyRemaining(String text, ChatFormatting color) {
             var message = TpaMessages.status(text, color, id);
-            plan.sender().sendSystemMessage(message);
-            participants.forEach(player -> player.sendSystemMessage(message));
+            sender.sendSystemMessage(message);
+            participants().forEach(player -> player.sendSystemMessage(message));
         }
     }
 
@@ -53,22 +68,38 @@ final class TeleportRequests {
     }
 
     int submit(TeleportPlan plan) throws CommandSyntaxException {
-        var participants = plan.participants();
-        if (participants.isEmpty()) {
-            return plan.execute(0, participants);
+        var groups = new LinkedHashMap<Set<ServerPlayer>, List<Entity>>();
+        for (var target : plan.targets()) {
+            groups.computeIfAbsent(plan.participants(target), key -> new ArrayList<>()).add(target);
         }
+        var immediate = groups.remove(Set.of());
+        if (groups.isEmpty()) return plan.execute(0, Set.of());
+
         expire();
         var previous = outgoing(plan.sender());
         if (previous != null) {
             throw error("申请 #" + previous.id + " 仍在等待回复，可用 /tpa cancel 撤销。");
         }
+
+        var moves = new ArrayList<Move>();
+        var invited = new HashMap<ServerPlayer, List<Entity>>();
+        var deferred = new ArrayList<Entity>();
+        groups.forEach((required, targets) -> {
+            moves.add(new Move(plan.withTargets(targets), required));
+            deferred.addAll(targets);
+            for (var player : required) {
+                invited.computeIfAbsent(player, key -> new ArrayList<>()).addAll(targets);
+            }
+        });
+        // Check the outgoing limit before making any part of this command take effect.
+        if (immediate != null) plan.withTargets(immediate).execute(0, Set.of());
         int id = nextId++;
-        pending.put(id, new Request(id, plan, participants, new HashSet<>(participants),
+        pending.put(id, new Request(id, plan.sender(), moves, new HashSet<>(invited.keySet()),
             Util.getMillis() + TIMEOUT_SECONDS * 1000L));
-        for (var player : participants) {
-            player.sendSystemMessage(TpaMessages.incoming(plan, player, id, TIMEOUT_SECONDS, participants.size()));
-        }
-        plan.sender().sendSystemMessage(TpaMessages.outgoing(plan, id, TIMEOUT_SECONDS, participants.size()));
+        invited.forEach((player, targets) -> player.sendSystemMessage(
+            TpaMessages.incoming(plan.withTargets(targets), player, id, TIMEOUT_SECONDS)));
+        plan.sender().sendSystemMessage(TpaMessages.outgoing(plan.withTargets(deferred), id, TIMEOUT_SECONDS,
+            invited.size(), moves.size() > 1));
         return Command.SINGLE_SUCCESS;
     }
 
@@ -84,35 +115,69 @@ final class TeleportRequests {
         }
         var request = matches.getFirst();
         if (!accept) {
-            pending.remove(request.id);
-            request.notifyAllPlayers("申请已被拒绝", RED);
+            decline(request, player, false);
             return Command.SINGLE_SUCCESS;
         }
+
         request.waiting.remove(player);
-        if (!request.waiting.isEmpty()) {
+        // Retire ready moves before invoking vanilla. A stale button cannot run them again.
+        var ready = new ArrayList<Move>();
+        request.moves.removeIf(move -> {
+            if (!Collections.disjoint(move.required, request.waiting)) return false;
+            ready.add(move);
+            return true;
+        });
+        if (ready.isEmpty()) {
             player.sendSystemMessage(TpaMessages.status("已同意", GREEN, request.id)
-                .append("  还需 " + request.waiting.size() + " 人同意"));
+                .append("  等待相关玩家确认"));
             return Command.SINGLE_SUCCESS;
         }
-        pending.remove(request.id);
-        if (!request.plan.stillValid(request.participants)) {
-            request.notifyAllPlayers("目标状态已变化，传送已取消", YELLOW);
-            return 0;
-        }
-        try {
-            int result = request.plan.execute(request.id, request.participants);
-            if (result <= 0) {
-                request.notifyAllPlayers("传送失败", RED);
+        if (request.moves.isEmpty()) pending.remove(request.id);
+        int result = 0;
+        for (var move : ready) {
+            var valid = move.plan.validTargets(move.required);
+            int skipped = move.plan.targets().size() - valid.size();
+            if (skipped > 0) {
+                failed(request, move, "目标状态已变化，已跳过 " + skipped + " 个目标");
+                if (valid.isEmpty()) continue;
             }
-            return result;
-        } catch (CommandSyntaxException exception) {
-            request.notifyAllPlayers("传送失败", RED);
-            throw exception;
+            try {
+                int moved = move.plan.withTargets(valid).execute(request.id, move.required);
+                if (moved <= 0) failed(request, move, "传送失败");
+                result += moved;
+            } catch (CommandSyntaxException exception) {
+                failed(request, move, "传送失败");
+                FabricTpaMod.LOGGER.warn("Teleport #{} failed: {}", request.id, exception.getMessage());
+            }
         }
+        return result;
+    }
+
+    private void failed(Request request, Move move, String reason) {
+        var message = TpaMessages.status(reason, RED, request.id);
+        request.sender.sendSystemMessage(message);
+        move.required.forEach(player -> player.sendSystemMessage(message));
+    }
+
+    private void decline(Request request, ServerPlayer player, boolean offline) {
+        var affected = request.participants();
+        request.moves.removeIf(move -> move.required.contains(player));
+        var remaining = request.participants();
+        request.waiting.retainAll(remaining);
+        if (request.moves.isEmpty()) pending.remove(request.id);
+
+        affected.removeAll(remaining);
+        affected.remove(player);
+        var message = TpaMessages.status(offline ? "玩家已离线" : "申请被拒绝", offline ? YELLOW : RED, request.id)
+            .append("  ").append(TpaMessages.name(player));
+        request.sender.sendSystemMessage(request.waiting.isEmpty() ? message
+            : message.copy().append("  ·  还有 " + request.waiting.size() + " 人未回复"));
+        if (!offline) player.sendSystemMessage(TpaMessages.status("已拒绝", RED, request.id));
+        affected.forEach(other -> other.sendSystemMessage(message));
     }
 
     private Request outgoing(ServerPlayer player) {
-        return pending.values().stream().filter(r -> r.plan.sender() == player).findFirst().orElse(null);
+        return pending.values().stream().filter(r -> r.sender == player).findFirst().orElse(null);
     }
 
     private int cancel(ServerPlayer player, int id) throws CommandSyntaxException {
@@ -122,7 +187,7 @@ final class TeleportRequests {
             throw error(id == 0 ? "没有可撤销的申请。" : "申请 #" + id + " 已失效或无法撤销。");
         }
         pending.remove(request.id);
-        request.notifyAllPlayers("发起人已撤销申请", YELLOW);
+        request.notifyRemaining("发起人已撤销未完成的传送", YELLOW);
         return Command.SINGLE_SUCCESS;
     }
 
@@ -131,17 +196,20 @@ final class TeleportRequests {
         long now = Util.getMillis();
         pending.values().removeIf(request -> {
             if (now < request.deadline) return false;
-            request.notifyAllPlayers("申请已超时", GRAY);
+            request.notifyRemaining("申请已超时", RED);
             return true;
         });
     }
 
     void disconnect(ServerPlayer player) {
-        pending.values().removeIf(request -> {
-            if (request.plan.sender() != player && !request.participants.contains(player)) return false;
-            request.notifyAllPlayers("有玩家离线，申请已取消", YELLOW);
-            return true;
-        });
+        for (var request : List.copyOf(pending.values())) {
+            if (request.sender == player) {
+                pending.remove(request.id);
+                request.notifyRemaining("发起人已离线，申请已取消", YELLOW);
+            } else if (request.moves.stream().anyMatch(move -> move.required.contains(player))) {
+                decline(request, player, true);
+            }
+        }
     }
 
     void clear() {
