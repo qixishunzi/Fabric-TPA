@@ -4,205 +4,113 @@ import java.util.Set;
 
 import com.mojang.brigadier.Command;
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.StringReader;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
-import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.commands.arguments.EntityArgument;
-import net.minecraft.commands.arguments.coordinates.Vec3Argument;
-import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.MutableComponent;
-import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.commands.TeleportCommand;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.permissions.Permission;
-import net.minecraft.server.permissions.PermissionLevel;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.level.Level;
+import net.minecraft.server.permissions.Permissions;
 import net.minecraft.world.phys.Vec3;
 
 public final class TpaCommands {
-    private static final SimpleCommandExceptionType HOME_NOT_SET = new SimpleCommandExceptionType(Component.literal("家尚未设置。"));
-    private static final SimpleCommandExceptionType PLAYER_ONLY = new SimpleCommandExceptionType(Component.literal("该命令只能由玩家执行。"));
-    private static final SimpleCommandExceptionType HOME_WORLD_MISSING = new SimpleCommandExceptionType(Component.literal("家的目标维度不存在。"));
-
     private TpaCommands() {}
 
-    public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
-        dispatcher.register(Commands.literal("tpa")
+    static void register(CommandDispatcher<CommandSourceStack> dispatcher, TeleportRequests requests) {
+        // Only reuse the vanilla argument tree. Never change the server's /tp or /teleport.
+        var vanilla = new CommandDispatcher<CommandSourceStack>();
+        TeleportCommand.register(vanilla);
+        var teleport = vanilla.getRoot().getChild("teleport");
+        var arguments = new CommandDispatcher<CommandSourceStack>();
+        teleport.getChildren().forEach(arguments.getRoot()::addChild);
+        // In incomplete input, the single-entity branch can hide completions after the target.
+        var suggestions = new CommandDispatcher<CommandSourceStack>();
+        suggestions.getRoot().addChild(teleport.getChild("location"));
+        suggestions.getRoot().addChild(teleport.getChild("targets"));
+
+        var tpa = Commands.literal("tpa")
+            .requires(source -> source.getEntity() instanceof ServerPlayer)
+            .executes(context -> {
+                var source = context.getSource();
+                source.sendSuccess(() -> TpaMessages.help(source.permissions().hasPermission(Permissions.COMMANDS_OWNER)),
+                    false);
+                return Command.SINGLE_SUCCESS;
+            })
             .then(Commands.literal("home")
                 .executes(TpaCommands::teleportToHome))
             .then(Commands.literal("set")
-                .requires(TpaCommands::isAdmin)
+                .requires(source -> source.permissions().hasPermission(Permissions.COMMANDS_OWNER))
                 .then(Commands.literal("home")
                     .executes(TpaCommands::setHome)))
-            .then(Commands.argument("destination", EntityArgument.player())
-                .requires(TpaCommands::isPlayer)
-                .executes(TpaCommands::teleportSelfToEntity))
-            .then(Commands.argument("location", Vec3Argument.vec3())
-                .requires(TpaCommands::isPlayer)
-                .executes(TpaCommands::teleportSelfToLocation)));
+            // Vanilla clients check selector permissions locally. Parse and suggest on the server instead.
+            .then(Commands.argument("arguments", StringArgumentType.greedyString())
+                .suggests((context, builder) -> suggestions.getCompletionSuggestions(suggestions.parse(
+                    atArguments(builder.getInput(), builder.getStart()), withSelectors(context.getSource()))))
+                .executes(context -> {
+                    int start = context.getNodes().getLast().getRange().getStart();
+                    var parsed = arguments.parse(atArguments(context.getInput(), start), withSelectors(context.getSource()));
+                    Commands.validateParseResults(parsed);
+                    if (parsed.getContext().getCommand() == null) {
+                        throw CommandSyntaxException.BUILT_IN_EXCEPTIONS.dispatcherUnknownArgument()
+                            .createWithContext(parsed.getReader());
+                    }
+                    return requests.submit(TeleportPlan.resolve(context, parsed.getContext()));
+                }));
+        requests.registerActions(tpa);
+        dispatcher.register(tpa);
     }
 
-    private static boolean isPlayer(CommandSourceStack source) {
-        return source.getEntity() instanceof ServerPlayer;
+    private static StringReader atArguments(String input, int start) {
+        StringReader reader = new StringReader(input);
+        reader.setCursor(start);
+        return reader;
     }
 
-    private static boolean isAdmin(CommandSourceStack source) {
-        return source.permissions().hasPermission(new Permission.HasCommandLevel(PermissionLevel.OWNERS));
+    private static CommandSourceStack withSelectors(CommandSourceStack source) {
+        return source.withMaximumPermission(Permissions.COMMANDS_ENTITY_SELECTORS::equals);
     }
 
     private static int setHome(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-        ServerPlayer player = getPlayer(context);
-        ServerLevel world = (ServerLevel) player.level();
+        var source = context.getSource();
+        var player = source.getPlayerOrException();
+        var world = player.level();
         Vec3 pos = player.position();
-        FabricTpaMod.getHomeStorage(context.getSource().getServer()).setHome(player);
-        context.getSource().sendSuccess(
-            () -> Component.literal("已将家设置在坐标 ").withStyle(ChatFormatting.YELLOW)
-                .append(Component.literal(formatWithDimension(world, pos)).withStyle(ChatFormatting.GOLD))
-                .append(Component.literal("。").withStyle(ChatFormatting.YELLOW)),
-            false
-        );
-        FabricTpaMod.LOGGER.info("{} set home at {} in {}.", player.getName().getString(), formatCoordinates(pos), formatDimensionEnglish(world.dimension()));
+        FabricTpaMod.getHomeStorage(source.getServer()).setHome(player);
+        source.sendSuccess(() -> TpaMessages.status("公共家已设置", ChatFormatting.GREEN, 0)
+            .append("  ").append(TpaMessages.place(world, pos)), false);
+        FabricTpaMod.LOGGER.info("{} set home at {} in {}.", player.getGameProfile().name(), pos,
+            world.dimension().identifier());
         return Command.SINGLE_SUCCESS;
     }
 
     private static int teleportToHome(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-        ServerPlayer player = getPlayer(context);
-        HomeStorage storage = FabricTpaMod.getHomeStorage(context.getSource().getServer());
-        HomeStorage.SavedLocation home = storage.getHome().orElseThrow(HOME_NOT_SET::create);
-
+        var source = context.getSource();
+        var player = source.getPlayerOrException();
+        var storage = FabricTpaMod.getHomeStorage(source.getServer());
+        var home = storage.getHome().orElseThrow(() -> TpaMessages.error("尚未设置公共家，请联系服主。"));
         ServerLevel world;
         try {
             world = storage.getWorld(home);
         } catch (IllegalStateException exception) {
-            throw HOME_WORLD_MISSING.create();
+            throw TpaMessages.error("公共家所在的维度已不存在，请联系服主重新设置。");
         }
 
-        teleportEntity(player, world, home.pos(), home.yaw(), home.pitch());
-        broadcast(
-            context,
-            coloredMessage(player.getName().getString(), "家", formatWithDimension(world, home.pos())),
-            String.format("%s teleported home at %s in %s.", player.getName().getString(), formatCoordinates(home.pos()), formatDimensionEnglish(world.dimension()))
-        );
+        Vec3 pos = home.pos();
+        if (!player.teleportTo(world, pos.x, pos.y, pos.z, Set.of(), home.yaw(), home.pitch(), false)) {
+            throw TpaMessages.error("未能回到公共家，请稍后重试。");
+        }
+        var message = TpaMessages.status("回到公共家", ChatFormatting.GREEN, 0)
+            .append("  ").append(TpaMessages.name(player)).append(" → ").append(TpaMessages.place(world, pos));
+        for (var recipient : source.getServer().getPlayerList().getPlayers()) {
+            recipient.sendSystemMessage(message);
+        }
+        FabricTpaMod.LOGGER.info("{} teleported home at {} in {}.", player.getGameProfile().name(), pos,
+            world.dimension().identifier());
         return Command.SINGLE_SUCCESS;
-    }
-
-    private static int teleportSelfToEntity(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-        ServerPlayer player = getPlayer(context);
-        ServerPlayer destination = EntityArgument.getPlayer(context, "destination");
-        teleportToEntity(player, destination);
-        broadcast(
-            context,
-            coloredMessage(player.getName().getString(), destination.getName().getString(), formatWithDimension((ServerLevel) destination.level(), destination.position())),
-            String.format(
-                "%s teleported to %s at %s in %s.",
-                player.getName().getString(),
-                destination.getName().getString(),
-                formatCoordinates(destination.position()),
-                formatDimensionEnglish(destination.level().dimension())
-            )
-        );
-        return Command.SINGLE_SUCCESS;
-    }
-
-    private static int teleportSelfToLocation(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-        ServerPlayer player = getPlayer(context);
-        Vec3 location = getLocation(context, "location");
-        ServerLevel world = (ServerLevel) player.level();
-        teleportEntity(player, world, location, player.getYRot(), player.getXRot());
-        broadcast(
-            context,
-            coloredCoordinateMessage(player.getName().getString(), formatWithDimension(world, location)),
-            String.format("%s teleported to %s in %s.", player.getName().getString(), formatCoordinates(location), formatDimensionEnglish(world.dimension()))
-        );
-        return Command.SINGLE_SUCCESS;
-    }
-
-    private static ServerPlayer getPlayer(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
-        try {
-            return context.getSource().getPlayerOrException();
-        } catch (CommandSyntaxException exception) {
-            throw PLAYER_ONLY.create();
-        }
-    }
-
-    private static Vec3 getLocation(CommandContext<CommandSourceStack> context, String name) throws CommandSyntaxException {
-        return Vec3Argument.getVec3(context, name);
-    }
-
-    private static void teleportToEntity(Entity target, Entity destination) {
-        teleportEntity(target, (ServerLevel) destination.level(), destination.position(), destination.getYRot(), destination.getXRot());
-    }
-
-    private static void teleportEntity(Entity entity, ServerLevel world, Vec3 pos, float yaw, float pitch) {
-        entity.teleportTo(world, pos.x, pos.y, pos.z, Set.of(), yaw, pitch, false);
-    }
-
-    private static void broadcast(CommandContext<CommandSourceStack> context, Component message, String consoleMessage) {
-        for (ServerPlayer targetPlayer : context.getSource().getServer().getPlayerList().getPlayers()) {
-            targetPlayer.sendSystemMessage(message);
-        }
-        FabricTpaMod.LOGGER.info(consoleMessage);
-    }
-
-    private static Component coloredMessage(String playerName, String targetName, String location) {
-        MutableComponent message = Component.empty();
-        message.append(Component.literal(playerName).withStyle(ChatFormatting.AQUA));
-        message.append(Component.literal(" 传送到了 ").withStyle(ChatFormatting.YELLOW));
-        message.append(Component.literal(targetName).withStyle(ChatFormatting.GREEN));
-        message.append(Component.literal("，坐标 ").withStyle(ChatFormatting.YELLOW));
-        message.append(Component.literal(location).withStyle(ChatFormatting.GOLD));
-        message.append(Component.literal("。").withStyle(ChatFormatting.YELLOW));
-        return message;
-    }
-
-    private static Component coloredCoordinateMessage(String playerName, String location) {
-        MutableComponent message = Component.empty();
-        message.append(Component.literal(playerName).withStyle(ChatFormatting.AQUA));
-        message.append(Component.literal(" 传送到了坐标 ").withStyle(ChatFormatting.YELLOW));
-        message.append(Component.literal(location).withStyle(ChatFormatting.GOLD));
-        message.append(Component.literal("。").withStyle(ChatFormatting.YELLOW));
-        return message;
-    }
-
-    private static String formatWithDimension(ServerLevel world, Vec3 pos) {
-        return formatCoordinates(pos) + "，维度 " + formatDimension(world.dimension());
-    }
-
-    private static String formatCoordinates(Vec3 pos) {
-        var blockPos = net.minecraft.core.BlockPos.containing(pos);
-        return "(" + blockPos.getX() + ", " + blockPos.getY() + ", " + blockPos.getZ() + ")";
-    }
-
-    private static String formatDimension(ResourceKey<Level> dimension) {
-        var id = dimension.identifier();
-        if (Level.OVERWORLD.identifier().equals(id)) {
-            return "主世界";
-        }
-        if (Level.NETHER.identifier().equals(id)) {
-            return "下界";
-        }
-        if (Level.END.identifier().equals(id)) {
-            return "末地";
-        }
-        return id.toString();
-    }
-
-    private static String formatDimensionEnglish(ResourceKey<Level> dimension) {
-        var id = dimension.identifier();
-        if (Level.OVERWORLD.identifier().equals(id)) {
-            return "overworld";
-        }
-        if (Level.NETHER.identifier().equals(id)) {
-            return "nether";
-        }
-        if (Level.END.identifier().equals(id)) {
-            return "the_end";
-        }
-        return id.toString();
     }
 }

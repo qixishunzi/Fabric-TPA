@@ -2,54 +2,72 @@
 
 [中文](README_CN.md) | English
 
-Fabric-TPA is a server-side Fabric teleportation mod designed for survival and community servers.
-It allows regular players to use `/tpa` as a practical replacement for `/tp` without granting operator-level teleport permissions.
+Fabric-TPA lets regular players use vanilla teleport syntax through `/tpa`.
+Permissions for `/tp`, `/teleport` and other administrative commands stay unchanged.
 
 Author: `Qixishunzi`
 
-## Overview
+## Teleport examples
 
-Vanilla `/tp` is normally restricted to administrators.
-Fabric-TPA provides a direct teleport command for regular players while keeping administrative permissions under control.
+Type `/tpa` to open the Chinese help menu. Click an example to fill the chat
+input, then edit it before sending.
 
-The mod focuses on a simple workflow:
+Requests, results and shared home broadcasts show skin heads next to player
+names and the label for “you”. Heads respect each player's hat layer setting.
+Clients may show a default head when the skin is unavailable.
 
-- Players can teleport directly to another player
-- Players can teleport directly to coordinates
-- Teleport requests do not require acceptance
-- Administrators can define a shared global home for the server
-- All in-game teleport broadcasts include coordinates and dimension information
+| Command | Effect | Approval required from |
+| --- | --- | --- |
+| `/tpa 100 64 -20` | Move yourself to coordinates | Nobody |
+| `/tpa @s ~ ~5 ~ 90 0` | Move up five blocks and set rotation | Nobody |
+| `/tpa Alex` | Go to Alex | Alex |
+| `/tpa Alex @s` | Bring Alex to you | Alex |
+| `/tpa Alex 100 64 -20` | Move Alex to coordinates | Alex |
+| `/tpa Alex Steve` | Move Alex to Steve | Alex and Steve |
+| `/tpa @a @s` | Bring everyone to you | All other online players |
+| `/tpa @e[type=pig] ~ ~ ~` | Bring selected pigs to you | Other players riding those pigs |
 
-## Commands
+Use `~`, `^`, rotation and `facing` as in vanilla. Turning to look at a player
+with `/tpa @s ~ ~ ~ facing entity Alex eyes` needs no approval.
+For names matching `home`, `set`, `accept`, `deny` or `cancel`, use an explicit
+selector such as `/tpa @a[name=home,limit=1]`.
 
-- `/tpa <player>`
-- `/tpa <x> <y> <z>`
-- `/tpa home`
-- `/tpa set home`
+## Responding to requests
 
-## Behavior
+The arrow points from the teleport targets to their destination. Click
+accept, deny or withdraw in chat, or hover over a button to see its command.
 
-- `/tpa <player>` teleports the executing player directly to the target player
-- `/tpa <x> <y> <z>` teleports the executing player directly to the specified coordinates
-- `/tpa home` teleports the executing player to the shared server home
-- `/tpa set home` sets the shared server home at the administrator's current location
+- `/tpa accept [id]` approves a request. Specify the ID if you have several.
+- `/tpa deny [id]` rejects the entire request.
+- `/tpa cancel [id]` withdraws your outgoing request. Each player can have one pending outgoing request.
 
-## Permissions
+Requests expire after 60 seconds. Everyone being moved or used as a destination
+except the sender must agree. A disconnect cancels the request. Selectors
+resolve once when the request is sent, so later arrivals are excluded.
+Coordinates use the original command position and rotation. An entity
+destination uses its position when the teleport runs.
 
-- Regular players can use `/tpa <player>`
-- Regular players can use `/tpa <x> <y> <z>`
-- Regular players can use `/tpa home`
-- Only server administrators can use `/tpa set home`
+**Server owners** should be aware that regular players can move non-player
+entities, including villagers and animals, directly unless other players are
+riding them. `@e` can affect many entities at once. Operators using `/tpa`
+follow the same consent rules.
 
-## Messaging
+## Shared home
 
-- In-game teleport broadcasts are shown in Chinese with colored formatting
-- Console output is written in English for better compatibility with Windows server consoles
+- `/tpa home` returns you to the shared home.
+- `/tpa set home` saves your current location and requires owner-level command permission.
+
+Teleport results and shared home broadcasts use Chinese messages with a
+`[TPA]` prefix. Coordinates show up to two decimal places. Hover over them
+to see the full coordinates and dimension ID. Home data stays in
+`<world>/fabric_tpa/home.dat`.
 
 ## Requirements
 
-- Fabric Loader
-- Fabric API
+- Minecraft 26.3
+- Fabric Loader 0.20.0 or newer
+- Fabric API (26.3 line, `0.169.0+26.3` for the development build)
+- Java 25
 
 ## Build
 

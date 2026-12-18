@@ -6,6 +6,8 @@ import org.slf4j.LoggerFactory;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.server.MinecraftServer;
 
 public final class FabricTpaMod implements ModInitializer {
@@ -16,12 +18,18 @@ public final class FabricTpaMod implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        TeleportRequests requests = new TeleportRequests();
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
-            TpaCommands.register(dispatcher)
+            TpaCommands.register(dispatcher, requests)
         );
 
+        ServerTickEvents.END_SERVER_TICK.register(server -> requests.expire());
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> requests.disconnect(handler.getPlayer()));
         ServerLifecycleEvents.SERVER_STARTED.register(server -> homeStorage = HomeStorage.load(server));
-        ServerLifecycleEvents.SERVER_STOPPED.register(server -> homeStorage = null);
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            requests.clear();
+            homeStorage = null;
+        });
     }
 
     public static HomeStorage getHomeStorage(MinecraftServer server) {

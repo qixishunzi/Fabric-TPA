@@ -1,0 +1,9 @@
+{
+  "required": true,
+  "package": "com.fabrictpa.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": ["TeleportCommandInvoker"],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
