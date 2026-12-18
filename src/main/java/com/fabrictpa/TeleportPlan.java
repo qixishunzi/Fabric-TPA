@@ -30,7 +30,10 @@ record TeleportPlan(CommandSourceStack source, ServerPlayer sender, List<? exten
             ? List.copyOf(EntityArgument.getEntities(context, "targets")) : List.of(sender);
         if (args.contains("destination")) {
             var destination = EntityArgument.getEntity(context, "destination");
-            return new TeleportPlan(source, sender, targets, destination, null, null, null);
+            // A selector such as @a includes the destination. Never teleport it to itself.
+            var moving = targets.stream().filter(target -> target != destination).toList();
+            if (moving.isEmpty()) throw TpaMessages.error("目标已在目的地，无需传送。");
+            return new TeleportPlan(source, sender, moving, destination, null, null, null);
         }
 
         var location = Vec3Argument.getCoordinates(context, "location");
@@ -49,31 +52,29 @@ record TeleportPlan(CommandSourceStack source, ServerPlayer sender, List<? exten
         return new TeleportPlan(source, sender, targets, null, location, rotation, facing);
     }
 
-    Set<ServerPlayer> participants() {
-        var players = new HashSet<ServerPlayer>();
-        if (destination instanceof ServerPlayer player) {
-            players.add(player);
-        }
-        // A vehicle can carry players who were not selected explicitly.
-        for (Entity target : targets) {
-            if (target instanceof ServerPlayer player) {
-                players.add(player);
-            }
-            for (Entity passenger : target.getIndirectPassengers()) {
-                if (passenger instanceof ServerPlayer player) {
-                    players.add(player);
-                }
-            }
-        }
-        players.remove(sender);
-        return players;
+    TeleportPlan withTargets(List<? extends Entity> selected) {
+        return new TeleportPlan(source, sender, List.copyOf(selected), destination, location, rotation, facing);
     }
 
-    boolean stillValid(Set<ServerPlayer> approved) {
-        return online(sender) && approved.stream().allMatch(this::online)
-            && (destination == null || !destination.isRemoved())
-            && targets.stream().noneMatch(Entity::isRemoved)
-            && approved.equals(participants());
+    Set<ServerPlayer> participants(Entity target) {
+        var players = new HashSet<ServerPlayer>();
+        if (destination instanceof ServerPlayer player) players.add(player);
+        if (target instanceof ServerPlayer player) players.add(player);
+        // A vehicle can carry players who were not selected explicitly.
+        for (Entity passenger : target.getIndirectPassengers()) {
+            if (passenger instanceof ServerPlayer player) players.add(player);
+        }
+        players.remove(sender);
+        return Set.copyOf(players);
+    }
+
+    List<? extends Entity> validTargets(Set<ServerPlayer> approved) {
+        if (!online(sender) || approved.stream().anyMatch(player -> !online(player))
+            || (destination != null && destination.isRemoved())) return List.of();
+        // A despawn or rider change affects this target only, even if other
+        // targets were grouped with it for the same destination player.
+        return targets.stream()
+            .filter(target -> !target.isRemoved() && approved.equals(participants(target))).toList();
     }
 
     private boolean online(ServerPlayer player) {

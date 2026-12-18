@@ -88,22 +88,28 @@ final class TpaMessages {
         return line;
     }
 
-    static Component incoming(TeleportPlan plan, ServerPlayer player, int id, int seconds, int count) {
+    static Component incoming(TeleportPlan plan, ServerPlayer player, int id, int seconds) {
         var line = prefix().append(name(plan.sender())).append(text(" 发来传送申请", YELLOW))
             .append(" #" + id + "\n  ").append(route(plan, player));
         if (!plan.targets().contains(player) && plan.destination() != player) {
             line.append(text("\n  你乘坐的载具或坐骑也会被传送", YELLOW));
         }
-        String hint = count > 1 ? "需 " + count + " 人同意" : "同意后立即传送";
+        boolean shared = plan.targets().stream().anyMatch(target -> plan.participants(target).size() > 1);
+        String hint = shared ? "相关玩家同意后传送" : "同意后立即传送";
         return line.append("\n  ").append(button("同意", GREEN, "/tpa accept " + id, hint))
-            .append("  ").append(button("拒绝", RED, "/tpa deny " + id, "取消本次传送"))
-            .append("  " + seconds + " 秒内有效" + (count > 1 ? " · " + hint : ""));
+            .append("  ").append(button("拒绝", RED, "/tpa deny " + id, "拒绝与你相关的传送"))
+            .append("  " + seconds + " 秒内有效 · " + hint);
     }
 
-    static Component outgoing(TeleportPlan plan, int id, int seconds, int count) {
+    static Component outgoing(TeleportPlan plan, int id, int seconds, int count, boolean independent) {
+        String hint = independent ? "分批传送" : "等待确认";
+        if (independent && (plan.destination() == null || plan.destination() == plan.sender())
+            && plan.targets().stream().allMatch(target -> plan.participants(target).size() == 1)) {
+            hint = "谁同意谁传送";
+        }
         return status("申请已发送", YELLOW, id).append("  ").append(route(plan, plan.sender()))
-            .append("\n  等待 " + count + " 人同意 · " + seconds + " 秒内有效  ")
-            .append(button("撤销", GOLD, "/tpa cancel " + id, "撤销这条申请"));
+            .append("\n  已邀请 " + count + " 人 · " + hint + " · " + seconds + " 秒内有效  ")
+            .append(button("撤销", GOLD, "/tpa cancel " + id, "撤销尚未完成的传送"));
     }
 
     static Component success(TeleportPlan plan, int id) {
@@ -121,6 +127,7 @@ final class TpaMessages {
         var help = status("传送帮助", WHITE, 0).append("  点击命令填入聊天框")
             .append(example("/tpa <玩家>", "去对方身边", "/tpa "))
             .append(example("/tpa <玩家> @s", "邀请对方过来", "/tpa <玩家> @s"))
+            .append(example("/tpa @a @s", "邀请其他玩家，谁同意谁传送", "/tpa @a @s"))
             .append(example("/tpa <x> <y> <z>", "前往坐标", "/tpa ~ ~ ~"))
             .append(example("/tpa home", "回公共家", "/tpa home"));
         if (owner) help.append(example("/tpa set home", "设置公共家", "/tpa set home"));
